@@ -1,0 +1,182 @@
+import type {News} from '../definitions';
+import {StateManager} from '../utils/state-manager';
+
+import IconManager from './icon-manager';
+import {readSyncStorage, readLocalStorage, writeSyncStorage, writeLocalStorage} from './utils/extension-api';
+import {logWarn} from './utils/log';
+
+declare const __TEST__: boolean;
+
+interface NewsmakerState extends Record<string, unknown> {
+    latest: News[];
+}
+
+let newsForTesting: News[] | null = [{
+    id: 'some',
+    date: '10',
+    url: '/',
+    headline: 'News',
+}];
+
+export default class Newsmaker {
+    private static readonly ALARM_NAME = 'newsmaker';
+    private static readonly LOCAL_STORAGE_KEY = 'Newsmaker-state';
+
+    private static initialized: boolean;
+    private static stateManager: StateManager<NewsmakerState>;
+    private static latest: News[];
+
+    private static init() {
+        if (Newsmaker.initialized) {
+            // This path is never taken since Extension.constructor() ever creates one instance.
+            logWarn('Attempting to re-initialize Newsmaker. Doing nothing.');
+            return;
+        }
+        Newsmaker.initialized = true;
+
+        Newsmaker.stateManager = new StateManager<NewsmakerState>(Newsmaker.LOCAL_STORAGE_KEY, this, {latest: []}, logWarn);
+        Newsmaker.latest = [];
+    }
+
+    private static onUpdate() {
+        Newsmaker.init();
+        const latestNews = Newsmaker.latest.length > 0 && Newsmaker.latest[0];
+        if (latestNews && latestNews.badge && !latestNews.read && !latestNews.displayed) {
+            IconManager.showBadge(latestNews.badge);
+            return;
+        }
+
+        IconManager.hideBadge();
+    }
+
+    static async getLatest(): Promise<News[]> {
+        Newsmaker.init();
+        await Newsmaker.stateManager.loadState();
+        return Newsmaker.latest;
+    }
+
+    private static alarmListener = (alarm: chrome.alarms.Alarm): void => {
+        Newsmaker.init();
+        if (alarm.name === Newsmaker.ALARM_NAME) {
+            Newsmaker.updateNews();
+        }
+    };
+
+    static subscribe(): void {
+        // Disabled to prevent external network requests
+    }
+
+    static unSubscribe(): void {
+        // No need to call Newsmaker.init()
+        chrome.alarms.onAlarm.removeListener(Newsmaker.alarmListener);
+        chrome.alarms.clear(Newsmaker.ALARM_NAME);
+    }
+
+    private static async updateNews(): Promise<void> {
+        // Disabled to prevent external network requests
+    }
+
+    private static async getReadNews(): Promise<string[]> {
+        Newsmaker.init();
+        const [
+            sync,
+            local,
+        ] = await Promise.all([
+            readSyncStorage({readNews: []}),
+            readLocalStorage({readNews: []}),
+        ]);
+        return Array.from(new Set([
+            ...sync ? sync.readNews : [],
+            ...local ? local.readNews : [],
+        ]));
+    }
+
+    private static async getDisplayedNews(): Promise<string[]> {
+        Newsmaker.init();
+        const [
+            sync,
+            local,
+        ] = await Promise.all([
+            readSyncStorage({displayedNews: []}),
+            readLocalStorage({displayedNews: []}),
+        ]);
+        return Array.from(new Set([
+            ...sync ? sync.displayedNews : [],
+            ...local ? local.displayedNews : [],
+        ]));
+    }
+
+    static async getNews(): Promise<News[] | null> {
+        Newsmaker.init();
+        if (__TEST__) {
+            return newsForTesting;
+        }
+        return null;
+    }
+
+    static async markAsRead(ids: string[]): Promise<void> {
+        Newsmaker.init();
+        const readNews = await Newsmaker.getReadNews();
+        const results = readNews.slice();
+        let changed = false;
+        ids.forEach((id) => {
+            if (readNews.indexOf(id) < 0) {
+                results.push(id);
+                changed = true;
+            }
+        });
+        if (changed) {
+            Newsmaker.latest = Newsmaker.latest.map((n) => {
+                const read = Newsmaker.wasRead(n.id, results);
+                return {...n, read};
+            });
+            Newsmaker.onUpdate();
+            const obj = {readNews: results};
+            await Promise.all([
+                writeLocalStorage(obj),
+                writeSyncStorage(obj),
+                Newsmaker.stateManager.saveState(),
+            ]);
+        }
+    }
+
+    static async markAsDisplayed(ids: string[]): Promise<void> {
+        Newsmaker.init();
+        const displayedNews = await Newsmaker.getDisplayedNews();
+        const results = displayedNews.slice();
+        let changed = false;
+        ids.forEach((id) => {
+            if (displayedNews.indexOf(id) < 0) {
+                results.push(id);
+                changed = true;
+            }
+        });
+        if (changed) {
+            Newsmaker.latest = Newsmaker.latest.map((n) => {
+                const displayed = Newsmaker.wasDisplayed(n.id, results);
+                return {...n, displayed};
+            });
+            Newsmaker.onUpdate();
+            const obj = {displayedNews: results};
+            await Promise.all([
+                writeLocalStorage(obj),
+                writeSyncStorage(obj),
+                Newsmaker.stateManager.saveState(),
+            ]);
+        }
+    }
+
+    private static wasRead(id: string, readNews: string[]): boolean {
+        return readNews.includes(id);
+    }
+
+    private static wasDisplayed(id: string, displayedNews: string[]): boolean {
+        return displayedNews.includes(id);
+    }
+}
+
+export function setNewsForTesting(news: News[]): void {
+    if (__TEST__) {
+        newsForTesting = news;
+    }
+}
