@@ -1,0 +1,1 @@
+node --max-old-space-size=3072 tasks/cli.js build --release --chrome-mv3
